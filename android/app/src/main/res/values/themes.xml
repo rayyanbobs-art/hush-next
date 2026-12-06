@@ -58,6 +58,13 @@
 
     <style name="Text.Section" parent="Text.SectionBase" />
 
+    <style name="Text.SectionStandalone" parent="Text.Section">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_weight">0</item>
+        <item name="android:paddingTop">4dp</item>
+        <item name="android:paddingBottom">8dp</item>
+    </style>
+
     <style name="Text.SectionBase">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">wrap_content</item>

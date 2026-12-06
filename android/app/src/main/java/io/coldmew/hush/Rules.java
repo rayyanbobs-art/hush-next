@@ -26,10 +26,18 @@ final class Rules {
     // Measured on Spotify 9.1 (docs/HOW-IT-WORKS.md, section 3): block the video-ad CDNs, and answer the
     // Ad Studio host with a Spotify Akamai edge, which returns 403 instead of a connection error
     // (a plain block there freezes background playback).
-    static final String DEFAULTS = "# Hush DNS rules for Spotify\n"
+    static final String DEFAULTS = "# Hush Next DNS rules for Spotify only\n"
+            + "# Stops video ads, ad audio/assets, ad beacons, and redirects adstudio-assets.\n"
             + "block video-fa.scdn.co\n"
             + "block video-cf.spotifycdn.com\n"
             + "block s0.2mdn.net\n"
+            + "block adeventtracker.spotify.com\n"
+            + "block pixel.spotify.com\n"
+            + "block ads-fa.spotify.com\n"
+            + "block pagead2.googlesyndication.com\n"
+            + "block googleads.g.doubleclick.net\n"
+            + "block pubads.g.doubleclick.net\n"
+            + "block securepubads.g.doubleclick.net\n"
             + "redirect adstudio-assets.scdn.co misc.scdn.co\n"
             + "upstream 1.1.1.1\n";
     private static final java.util.Set<String> KINDS = new java.util.HashSet<>(
@@ -100,13 +108,37 @@ final class Rules {
 
     synchronized Rule match(String domain) {
         reload();
+        return matchMap(rules, domain);
+    }
+
+    static Rule matchString(String text, String domain) {
+        if (text == null || domain == null || domain.trim().isEmpty()) return null;
+        Map<String, Rule> map = new HashMap<>();
+        parseLines(text.split("\n", -1), map, new String[1]);
+        return matchMap(map, domain.trim());
+    }
+
+    private static Rule matchMap(Map<String, Rule> map, String domain) {
         String d = domain.toLowerCase(java.util.Locale.ROOT);
         while (true) {
-            Rule r = rules.get(d);
+            Rule r = map.get(d);
             if (r != null) return r;
             int i = d.indexOf('.');
             if (i < 0) return null;
             d = d.substring(i + 1);
+        }
+    }
+
+    private static void parseLines(String[] lines, Map<String, Rule> out, String[] upstreamOut) {
+        for (String raw : lines) {
+            String line = raw;
+            int h = line.indexOf('#');
+            if (h >= 0) line = line.substring(0, h);
+            line = line.trim();
+            if (line.isEmpty() || validate(line) != null) continue;
+            String[] p = line.split("\\s+");
+            if ("upstream".equals(p[0])) { upstreamOut[0] = p[1]; continue; }
+            out.put(p[1].toLowerCase(java.util.Locale.ROOT), new Rule(p[0], p.length >= 3 ? p[2] : null));
         }
     }
 
@@ -115,29 +147,43 @@ final class Rules {
         if (m == mtime) return;
         mtime = m;
         Map<String, Rule> out = new HashMap<>();
-        String up = "1.1.1.1";
+        String[] up = new String[]{"1.1.1.1"};
         if (file.exists()) {
             try (BufferedReader br = new BufferedReader(new FileReader(file))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    int h = line.indexOf('#');
-                    if (h >= 0) line = line.substring(0, h);
-                    line = line.trim();
-                    if (line.isEmpty() || validate(line) != null) continue;   // skip anything invalid
-                    String[] p = line.split("\\s+");
-                    if (p[0].equals("upstream")) { up = p[1]; continue; }
-                    out.put(p[1].toLowerCase(java.util.Locale.ROOT), new Rule(p[0], p.length >= 3 ? p[2] : null));
-                }
+                List<String> lines = new ArrayList<>();
+                for (String line; (line = br.readLine()) != null; ) lines.add(line);
+                parseLines(lines.toArray(new String[0]), out, up);
             } catch (Exception e) { Log.w(Hush.TAG, "rules read: " + e); }
         }
         rules = out;
-        upstream = up;
+        upstream = up[0];
         cache.clear();
         cacheAt.clear();
+        multiCache.clear();
+        multiExpiry.clear();
         Log.i(Hush.TAG, "DNS rules loaded: " + out.size());
     }
 
     // IPv4 addresses of a redirect target, resolved by this app (which is outside the VPN).
+    private final Map<String, InetAddress[]> multiCache = new HashMap<>();
+    private final Map<String, Long> multiExpiry = new HashMap<>();
+
+    synchronized InetAddress[] resolveAll(String host) {
+        long now = System.currentTimeMillis();
+        try {
+            InetAddress[] cached = multiCache.get(host);
+            Long exp = multiExpiry.get(host);
+            if (cached != null && exp != null && now < exp) return cached;
+            InetAddress[] addrs = InetAddress.getAllByName(host);
+            if (addrs != null && addrs.length > 0) {
+                multiCache.put(host, addrs);
+                multiExpiry.put(host, now + 60_000L);
+                return addrs;
+            }
+        } catch (Exception ignored) {}
+        return new InetAddress[0];
+    }
+
     synchronized List<byte[]> resolve(String host) {
         Long at = cacheAt.get(host);
         if (at != null && System.currentTimeMillis() - at < 60_000) return cache.get(host);

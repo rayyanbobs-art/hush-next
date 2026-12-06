@@ -1,82 +1,161 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
-    android:orientation="vertical"
-    android:paddingHorizontal="16dp"
-    android:paddingBottom="16dp">
+    android:fillViewport="true">
 
-    <!-- App bar: back, title, save -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="64dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="24dp">
 
-        <ImageButton
-            android:id="@+id/back"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="@drawable/bg_ripple_round"
-            android:contentDescription="@string/back"
-            android:src="@drawable/ic_back" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/back"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_ripple_round"
+                android:contentDescription="@string/back"
+                android:src="@drawable/ic_back" />
+
+            <TextView
+                style="@style/Text.AppTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/rules_title"
+                tools:targetApi="28" />
+
+            <TextView
+                android:id="@+id/live_inspector"
+                style="@style/TextButton"
+                android:layout_marginEnd="4dp"
+                android:text="@string/rules_live" />
+
+            <TextView
+                android:id="@+id/save"
+                style="@style/TextButton"
+                android:text="@string/rules_save" />
+        </LinearLayout>
 
         <TextView
-            style="@style/Text.AppTitle"
-            android:layout_width="0dp"
+            style="@style/Text.SectionStandalone"
+            android:text="@string/rules_packs_section" />
+
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginBottom="16dp"
+            android:orientation="vertical">
+
+            <include android:id="@+id/pack_video" layout="@layout/row_switch" />
+            <View style="@style/Divider" />
+            <include android:id="@+id/pack_beacons" layout="@layout/row_switch" />
+            <View style="@style/Divider" />
+            <include android:id="@+id/pack_podcast" layout="@layout/row_switch" />
+            <View style="@style/Divider" />
+            <include android:id="@+id/opt_upstream" layout="@layout/row_nav" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.SectionStandalone"
+            android:text="@string/rules_test_section" />
+
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginBottom="16dp"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/test_host"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_well"
+                    android:hint="@string/rules_test_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri|textNoSuggestions"
+                    android:maxLines="1"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="10dp"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/test_btn"
+                    style="@style/FilledButton"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/quick_test" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/test_result"
+                style="@style/Text.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:paddingHorizontal="4dp"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/Text.Secondary"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:accessibilityHeading="true"
-                tools:targetApi="28"
-            android:text="@string/rules_title" />
+            android:paddingHorizontal="4dp"
+            android:text="@string/rules_help"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/editor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="240dp"
+            android:background="@drawable/bg_card"
+            android:fontFamily="monospace"
+            android:gravity="top|start"
+            android:hint="@string/rules_title"
+            android:importantForAutofill="no"
+            android:inputType="textMultiLine|textNoSuggestions"
+            android:padding="16dp"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
 
         <TextView
-            android:id="@+id/save"
+            android:id="@+id/error"
+            style="@style/Text.Body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:paddingHorizontal="4dp"
+            android:textColor="@color/bad"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/reset"
             style="@style/TextButton"
-            android:text="@string/rules_save" />
+            android:layout_marginTop="4dp"
+            android:text="@string/rules_reset" />
     </LinearLayout>
-
-    <TextView
-        style="@style/Text.Secondary"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingHorizontal="4dp"
-        android:text="@string/rules_help" />
-
-    <EditText
-        android:id="@+id/editor"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="12dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_card"
-        android:fontFamily="monospace"
-        android:gravity="top|start"
-        android:hint="@string/rules_title"
-        android:importantForAutofill="no"
-        android:inputType="textMultiLine|textNoSuggestions"
-        android:padding="16dp"
-        android:textColor="@color/text"
-        android:textSize="13sp" />
-
-    <TextView
-        android:id="@+id/error"
-        style="@style/Text.Body"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:accessibilityLiveRegion="polite"
-        android:paddingHorizontal="4dp"
-        android:textColor="@color/bad"
-        android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/reset"
-        style="@style/TextButton"
-        android:layout_marginTop="4dp"
-        android:text="@string/rules_reset" />
-</LinearLayout>
+</ScrollView>

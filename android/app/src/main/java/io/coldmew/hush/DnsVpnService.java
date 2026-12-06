@@ -33,6 +33,11 @@ public class DnsVpnService extends VpnService {
     static final String ACTION_RELOAD = "io.coldmew.hush.RELOAD_RULES";   // after the rules were edited
     static volatile boolean running;
     private static final String DNS_IP = "10.111.0.2";
+    private static final String DNS_IP6 = "fd00:10:111::2";
+    private static final String TUN_IP6 = "fd00:10:111::1";
+    private static final long PRIMARY_FALLBACK_MS = 350;
+    private volatile long lastRttMs = -1;
+    private final java.util.Map<String, Integer> hostHits = new java.util.HashMap<>();
     private static final String[] PUBLIC_DNS = {
             "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112",
             "208.67.222.222", "208.67.220.220", "94.140.14.14", "94.140.15.15",
@@ -41,13 +46,19 @@ public class DnsVpnService extends VpnService {
     private ParcelFileDescriptor tun;
     private ThreadPoolExecutor pool;
     private volatile Rules rules;
+    private final DnsCache dnsCache = new DnsCache();
     private final AtomicLong hits = new AtomicLong();
     private boolean stopping;
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) { stop(false); return START_NOT_STICKY; }
         if (intent != null && ACTION_RELOAD.equals(intent.getAction())) {
-            try { if (running) rules = new Rules(Rules.file(this)); } catch (Exception e) { Log.w(Hush.TAG, "rules not reloaded"); }
+            try {
+                if (running) {
+                    rules = new Rules(Rules.file(this));
+                    dnsCache.clear();
+                }
+            } catch (Exception e) { Log.w(Hush.TAG, "rules not reloaded"); }
             return START_STICKY;
         }
         if (Build.VERSION.SDK_INT >= 34)
@@ -64,8 +75,16 @@ public class DnsVpnService extends VpnService {
             rules = new Rules(Rules.file(this));
             PendingIntent ui = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
             Builder b = new Builder().setSession(getString(R.string.app_name)).setConfigureIntent(ui)
-                    .addAddress("10.111.0.1", 24).addDnsServer(DNS_IP).addRoute(DNS_IP, 32).setBlocking(true);
+                    .addAddress("10.111.0.1", 24).addDnsServer(DNS_IP).addRoute(DNS_IP, 32)
+                    .addAddress(TUN_IP6, 120).addDnsServer(DNS_IP6).addRoute(DNS_IP6, 128)
+                    .setBlocking(true);
             for (String d : PUBLIC_DNS) b.addRoute(d, 32);
+            for (String d6 : new String[]{
+                    "2001:4860:4860::8888", "2001:4860:4860::8844",
+                    "2606:4700:4700::1111", "2606:4700:4700::1001",
+                    "2620:fe::fe", "2620:fe::9"}) {
+                b.addRoute(d6, 128);
+            }
             b.addAllowedApplication(Hush.SPOTIFY);
             tun = b.establish();
             if (tun == null) { Events.add(this, Events.FAIL, "DNS filter could not start (VPN permission missing)"); stop(false); return; }
@@ -97,57 +116,85 @@ public class DnsVpnService extends VpnService {
             try { n = in.read(buf); } catch (Exception e) { break; }
             if (System.currentTimeMillis() - lastFlush > 15_000) { flushHits(); lastFlush = System.currentTimeMillis(); }
             if (n <= 0) continue;
-            Dns.Query q = Dns.parse(buf, n);
+            DnsPacket.Query q = DnsPacket.parseUdpDns(buf, n);
             if (q == null) continue;
             try { pool.execute(() -> handle(q, out)); } catch (Exception e) { break; }
         }
         if (running) stop(false);   // the tunnel failed on its own
     }
 
-    private void handle(Dns.Query q, FileOutputStream out) {
-        Rules.Rule r = rules.match(q.name);
-        byte[] resp;
+    private void handle(DnsPacket.Query q, FileOutputStream out) {
+        Rules.Rule r = rules.match(q.qname);
+        byte[] packet;
+        long now = System.currentTimeMillis();
         if (r == null) {
-            resp = forward(q);
-            if (resp == null) return;
+            byte[] cached = dnsCache.get(q.qname, q.qtype, q.id, now);
+            if (cached != null) {
+                DnsQueryLog.record(now, q.qname, q.qtype, "CACHE", 0);
+                packet = DnsPacket.rewrapUpstreamReply(q, cached, cached.length);
+            } else {
+                long qStart = System.currentTimeMillis();
+                byte[] dnsReply = forward(q);
+                if (dnsReply == null) return;
+                long rtt = Math.max(0L, System.currentTimeMillis() - qStart);
+                dnsCache.put(q.qname, q.qtype, dnsReply, System.currentTimeMillis());
+                DnsQueryLog.record(System.currentTimeMillis(), q.qname, q.qtype, "FWD", rtt);
+                packet = DnsPacket.rewrapUpstreamReply(q, dnsReply, dnsReply.length);
+            }
         } else {
             switch (r.kind) {
-                case "nxdomain": resp = Dns.answer(q, 3, null); break;
-                case "redirect": resp = Dns.answer(q, 0, rules.resolve(r.arg)); break;
-                case "ip": resp = Dns.answer(q, 0, Collections.singletonList(Rules.ipv4(r.arg))); break;
-                default: resp = Dns.answer(q, 0, Collections.singletonList(new byte[4])); break;
+                case "nxdomain":
+                    packet = DnsPacket.answerNxdomain(q);
+                    break;
+                case "redirect":
+                    packet = DnsPacket.answerRedirect(q, rules.resolveAll(r.arg));
+                    break;
+                case "ip":
+                    try {
+                        packet = DnsPacket.answerIp(q, InetAddress.getByName(r.arg));
+                    } catch (Exception e) {
+                        packet = DnsPacket.answerBlock(q);
+                    }
+                    break;
+                default:
+                    packet = DnsPacket.answerBlock(q);
+                    break;
             }
+            if (packet == null) return;
             hits.incrementAndGet();
-            if (BuildConfig.DEBUG) Log.d(Hush.TAG, "DNS " + r.kind + " " + q.name);
+            synchronized (hostHits) {
+                hostHits.put(q.qname, hostHits.getOrDefault(q.qname, 0) + 1);
+            }
+            DnsQueryLog.record(now, q.qname, q.qtype, r.kind.toUpperCase(java.util.Locale.ROOT), 0);
+            if (BuildConfig.DEBUG) Log.d(Hush.TAG, "DNS " + r.kind + " (" + q.qtype + "/v" + q.ipVersion + ") " + q.qname);
         }
-        try { synchronized (out) { out.write(Dns.wrap(q, resp, resp.length)); } } catch (Exception e) { Log.w(Hush.TAG, "tun write failed"); }
+        if (packet == null) return;
+        try { synchronized (out) { out.write(packet); } } catch (Exception e) { Log.w(Hush.TAG, "tun write failed"); }
     }
 
     // Sends the query upstream from a protected (non-VPN) socket. If the upstream does not answer
-    // within 1.2 s, the query also goes to the network's own DNS servers: some networks (e.g. a
-    // router running AdGuard Home or Pi-hole) block DNS to outside resolvers, and then every lookup
-    // would time out. The first valid reply wins. A reply is accepted only from a server that was
-    // asked, from port 53 and with our query's ID, so other hosts cannot inject answers.
-    private byte[] forward(Dns.Query q) {
+    // within PRIMARY_FALLBACK_MS, the query also goes to the network's own DNS servers so routers
+    // blocking outside resolvers never stall playback.
+    private byte[] forward(DnsPacket.Query q) {
         try (DatagramSocket s = new DatagramSocket()) {
             protect(s);
-            InetAddress up = InetAddress.getByName(rules.upstream);   // validated IPv4 literal: no lookup
+            InetAddress up = InetAddress.getByName(rules.upstream);   // validated IP literal: no lookup
             List<InetAddress> asked = new ArrayList<>();
             asked.add(up);
-            s.send(new DatagramPacket(q.dns, q.dns.length, up, 53));
+            s.send(new DatagramPacket(q.dnsPayload, q.dnsPayload.length, up, 53));
             byte[] b = new byte[4096];
-            long start = System.currentTimeMillis(), end = start + 4000;
+            long start = System.currentTimeMillis(), end = start + 3000;
             boolean fallback = false;
             while (true) {
                 long now = System.currentTimeMillis();
-                long until = fallback ? end : Math.min(end, start + 1200);
+                long until = fallback ? end : Math.min(end, start + PRIMARY_FALLBACK_MS);
                 if (now >= until) {
                     if (fallback || now >= end) break;
                     fallback = true;
                     for (InetAddress d : networkDns()) {
                         if (asked.contains(d)) continue;
                         asked.add(d);
-                        try { s.send(new DatagramPacket(q.dns, q.dns.length, d, 53)); } catch (Exception ignored) {}
+                        try { s.send(new DatagramPacket(q.dnsPayload, q.dnsPayload.length, d, 53)); } catch (Exception ignored) {}
                     }
                     continue;
                 }
@@ -155,7 +202,10 @@ public class DnsVpnService extends VpnService {
                 DatagramPacket p = new DatagramPacket(b, b.length);
                 try { s.receive(p); } catch (java.net.SocketTimeoutException t) { continue; }
                 if (p.getLength() >= 12 && asked.contains(p.getAddress()) && p.getPort() == 53
-                        && b[0] == q.dns[0] && b[1] == q.dns[1]) return Arrays.copyOf(b, p.getLength());
+                        && b[0] == q.dnsPayload[0] && b[1] == q.dnsPayload[1]) {
+                    lastRttMs = System.currentTimeMillis() - start;
+                    return Arrays.copyOf(b, p.getLength());
+                }
             }
             Log.w(Hush.TAG, "DNS forward failed: no answer from " + asked.size() + " server(s)");
             return null;
@@ -189,6 +239,16 @@ public class DnsVpnService extends VpnService {
     private void flushHits() {
         long n = hits.getAndSet(0);
         if (n > 0) new Prefs(this).add(Prefs.DNS_HITS, n);
+        java.util.Map<String, Integer> snap = null;
+        synchronized (hostHits) {
+            if (!hostHits.isEmpty()) {
+                snap = new java.util.HashMap<>(hostHits);
+                hostHits.clear();
+            }
+        }
+        if (snap != null || lastRttMs >= 0) {
+            SkipMetrics.recordDnsHosts(this, snap, lastRttMs);
+        }
     }
 
     private synchronized void stop(boolean revoked) {
@@ -196,6 +256,7 @@ public class DnsVpnService extends VpnService {
         stopping = true;
         boolean was = running;
         running = false;
+        dnsCache.clear();
         try { if (tun != null) tun.close(); } catch (Exception ignored) {}
         tun = null;
         if (pool != null) pool.shutdownNow();

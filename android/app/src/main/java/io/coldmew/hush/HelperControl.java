@@ -318,6 +318,7 @@ final class HelperControl {
             keepRunningOffWifi(c);
             // Spotify left muted (e.g. Hush was stopped mid-ad in the car, or the phone restarted):
             // undo it now that Hush can, unless an ad is playing right now.
+            Hush.unmutePreStop(c);
             if (!AdWatcher.inBreak()) Hush.unmuteIfNeeded(c);
             Prefs p = new Prefs(c);
             if (p.checkCopies() && p.copiesChecked() != BuildConfig.VERSION_CODE) {
@@ -325,8 +326,13 @@ final class HelperControl {
                 UpdateCopies.removeIfAny(c);
             }
             p.checkCopies(false);
+            String bgProbe = Shell.run(Commands.CHECK_APPOPS_PERM);
+            SkipMetrics.setPermissionMonitoringBlocked(c, OemGuard.isPermissionMonitoringBlocked(bgProbe));
             SpotifyBackground.ensureAllowed(c);   // before the first skip, not after it
             Xiaomi.allowAutostart(c);
+            if (OemGuard.currentVendor() == OemGuard.Vendor.COLOROS && OemGuard.isPermissionMonitoringBlocked(bgProbe)) {
+                Events.add(c, Events.INFO, "ColorOS tip: turn ON 'Disable permission monitoring' in Developer options for full audio-op control");
+            }
             AdWatcher.ensureConnected(c);
         });
     }

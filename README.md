@@ -2,22 +2,27 @@
 
 <img src="android/app/src/main/res/drawable-nodpi/hush_logo.png" width="104" alt="Hush logo">
 
-# Hush
+# Hush Next
 
-**Ad-free listening for Spotify on Android — no root needed, no modified Spotify app.**
+**GPL-3.0 fork of [coldMEW/Hush](https://github.com/coldMEW/Hush) (`3.0.0-next`): ad-free listening for Spotify on Android, extended with Quick Settings Tile, live on-device DNS Inspector, RulePacks, PodcastPositionGuard, and 78 unit tests.**
 
-[![Release](https://img.shields.io/github/v/release/coldMEW/Hush?color=E26041&label=release)](https://github.com/coldMEW/Hush/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/coldMEW/Hush/total?color=E26041&label=downloads)](https://github.com/coldMEW/Hush/releases)
-[![Build](https://github.com/coldMEW/Hush/actions/workflows/build.yml/badge.svg)](https://github.com/coldMEW/Hush/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 
-[Download](https://github.com/coldMEW/Hush/releases/latest) ·
+[Upstream Hush](https://github.com/coldMEW/Hush) ·
 [How it works](docs/HOW-IT-WORKS.md) ·
 [Security](SECURITY.md) ·
 [Changelog](CHANGELOG.md)
 
 </div>
+
+---
+
+> **Fork highlights (`hush-next` / `io.hushnext.app`):**
+> - **Quick Settings Tile & Skip Action:** Toggle or trigger an immediate ad skip directly from Android Quick Settings.
+> - **On-Device DNS Cache & Inspector:** Live `DnsInspectorActivity` and ring-buffered query log for Spotify's `tun0` VPN DNS traffic.
+> - **RulePacks & OEM Guards:** Modular host rule packs, ColorOS/MIUI autostart diagnostics (`OemGuard`), `AudioOutputTrigger`, and `PodcastPositionGuard`.
+> - **Verified Test Suite:** 78 JUnit unit tests covering DNS packet parsing, URI safety (`MediaUri`), rule packs, and skip metrics.
 
 ---
 

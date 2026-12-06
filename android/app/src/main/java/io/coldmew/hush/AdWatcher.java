@@ -33,6 +33,9 @@ public class AdWatcher extends NotificationListenerService {
     // The last song that played and the playlist/album it came from, so that a restart that comes
     // back somewhere else can be corrected (see Skipper).
     static volatile String lastTrack, lastContext;
+    static volatile String lastEpisodeUri;
+    static volatile long lastEpisodePosMs;
+    static volatile long adDetectedAtMs;
 
     private final Map<MediaSession.Token, MediaController.Callback> watched = new HashMap<>();
     private MediaSessionManager.OnActiveSessionsChangedListener sessionsListener;
@@ -65,6 +68,29 @@ public class AdWatcher extends NotificationListenerService {
     @Override public void onListenerDisconnected() {
         if (instance == this) instance = null;
         detach();
+    }
+
+    @Override public void onNotificationPosted(android.service.notification.StatusBarNotification sbn) {
+        if (sbn == null || !Hush.SPOTIFY.equals(sbn.getPackageName())) return;
+        MediaController mc = spotify;
+        if (mc == null || Skipper.busy()) return;
+        android.app.Notification n = sbn.getNotification();
+        android.os.Bundle ex = n == null ? null : n.extras;
+        if (ex == null) return;
+        CharSequence title = ex.getCharSequence(android.app.Notification.EXTRA_TITLE);
+        CharSequence text = ex.getCharSequence(android.app.Notification.EXTRA_TEXT);
+        if (isAdLabel(title == null ? null : title.toString())
+                || isAdLabel(text == null ? null : text.toString())) {
+            changed(mc);
+        }
+    }
+
+    static String diagnostics() {
+        AdWatcher w = instance;
+        return "watcher: " + (w != null ? "connected" : "disconnected")
+                + " · spotifySession=" + (w != null && w.spotify != null)
+                + " · inBreak=" + inBreak()
+                + " · lastContext=" + MediaUri.kindOf(lastContext);
     }
 
     @Override public void onDestroy() {
@@ -322,11 +348,18 @@ public class AdWatcher extends NotificationListenerService {
             // context, radio in "spotify:station:", ...): remembering only playlists and albums
             // kept an older playlist here, and the skip then switched to that old playlist.
             String ctx = m.getString(KEY_CONTEXT);
-            if (ctx != null && ctx.startsWith("spotify:")) lastContext = ctx;
             String id = m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+            if (MediaUri.isPlayable(ctx)) lastContext = ctx;
             if (!ad && (playing || starting) && id != null && id.startsWith("spotify:")) {
                 lastTrack = id;
-                if (ctx == null || !ctx.startsWith("spotify:")) lastContext = null;   // no source reported
+                if (!MediaUri.isPlayable(ctx)) lastContext = MediaUri.isPlayable(id) ? id : null;
+                if (playing && ps != null && PodcastPositionGuard.isEpisodeUri(id)) {
+                    lastEpisodeUri = id;
+                    lastEpisodePosMs = Math.max(0L, ps.getPosition());
+                } else if (playing && !PodcastPositionGuard.isEpisodeUri(id)) {
+                    lastEpisodeUri = null;
+                    lastEpisodePosMs = 0L;
+                }
             }
         }
 
@@ -334,6 +367,10 @@ public class AdWatcher extends NotificationListenerService {
         String mode = p.mode();
         // In the car, the user's choice for Android Auto replaces Skip (Mute and Do nothing stay).
         if (ad && Prefs.MODE_RESTART.equals(mode) && Car.connected(this)) mode = p.carMode();
+        if (ad && Prefs.MODE_RESTART.equals(mode) && p.podcastMuteOnly()
+                && PodcastPositionGuard.isEpisodeUri(lastEpisodeUri)) {
+            mode = Prefs.MODE_MUTE;
+        }
         if (!ad || !p.enabled() || Prefs.MODE_OFF.equals(mode)) {
             // A speaker muted for an ad whose music was moved away meanwhile gets its volume back
             // the next time Spotify plays on another device (see Hush.restoreCastVolume).
@@ -382,7 +419,11 @@ public class AdWatcher extends NotificationListenerService {
         // returns. Checked last, only when a skip would otherwise start.
         boolean offline = skip && !online();
         if (offline) skip = false;
-        if (skip) Skipper.start(this, false);
+        if (skip) {
+            adDetectedAtMs = android.os.SystemClock.elapsedRealtime();
+            Hush.muteBeforeSkip(this);
+            Skipper.start(this, false);
+        }
         if (newBreak) {
             p.add(Prefs.SEEN, 1);
             Events.add(this, Events.AD, "Ad break started: " + describe(m));

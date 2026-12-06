@@ -19,7 +19,7 @@ final class Prefs {
     // The DNS filter is off for new installs (skipping does not need it, and it takes Android's only
     // VPN slot). Until 1.0.3 it was on by default and stored only when changed, so an existing
     // install without the key keeps it on (see keepDnsDefault).
-    boolean dns() { return sp.getBoolean("dns", false); }
+    boolean dns() { return sp.getBoolean("dns", true); }
 
     // From App.onCreate, before anything is stored: an update from 1.0.x keeps the filter as it was.
     // Only a 1.0.x install counts: 2.0 stores keys 1.0.x never had (pairing, helper, setup), and a
@@ -80,6 +80,16 @@ final class Prefs {
     // (2.0.6 and older left them in a mode Android treats as denied; issue #13).
     boolean audioRepaired() { return sp.getBoolean("audio_repaired", false); }
     void audioRepaired(boolean v) { sp.edit().putBoolean("audio_repaired", v).commit(); }
+
+    boolean preStopMute() { return sp.getBoolean("pre_stop_mute", true); }
+    void preStopMute(boolean v) { sp.edit().putBoolean("pre_stop_mute", v).apply(); }
+    boolean preStopMuted() { return sp.getBoolean("pre_stop_muted", false); }
+    void preStopMuted(boolean v) { sp.edit().putBoolean("pre_stop_muted", v).commit(); }
+
+    boolean autoArmAudio() { return sp.getBoolean("auto_arm_audio", false); }
+    void autoArmAudio(boolean v) { sp.edit().putBoolean("auto_arm_audio", v).apply(); }
+    boolean podcastMuteOnly() { return sp.getBoolean("podcast_mute_only", false); }
+    void podcastMuteOnly(boolean v) { sp.edit().putBoolean("podcast_mute_only", v).apply(); }
 
     // Hush's own helper: paired with Wireless debugging; automatic restart after a reboot (opt-in);
     // the per-phone test result (TEST_* below).

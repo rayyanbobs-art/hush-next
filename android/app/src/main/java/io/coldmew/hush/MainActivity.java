@@ -44,9 +44,9 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private View optUpdate, optUpdateCheck;
     private android.app.AlertDialog updating;
-    private View optSleep, optCar, statusDetails, setupSection, choiceSkip, choiceMute, choiceOff, optDns, optAuto;
+    private View optSleep, optCar, statusDetails, setupSection, choiceSkip, choiceMute, choiceOff, optDns, optAuto, optPreMute, optOem, optPodcastMute, optAutoAudio;
     private ImageButton power;
-    private TextView statusTitle, statusDesc;
+    private TextView statusTitle, statusDesc, telemetryTrace;
     private TextView statSkipped, statResume, statMuted, statDns;
     private LinearLayout setupList, events;
     private boolean shizukuSeen;
@@ -76,15 +76,22 @@ public class MainActivity extends Activity {
         statResume = findViewById(R.id.stat_resume);
         statMuted = findViewById(R.id.stat_muted);
         statDns = findViewById(R.id.stat_dns);
+        telemetryTrace = findViewById(R.id.telemetry_trace);
         events = findViewById(R.id.events);
 
         label(R.id.st_detect, R.string.st_detect);
         label(R.id.st_skip, R.string.st_skip);
         label(R.id.st_dns, R.string.st_dns);
+        label(R.id.st_audio, R.string.st_audio);
         choiceSkip = row(R.id.choice_skip, R.string.mode_skip, R.string.mode_skip_desc);
         choiceMute = row(R.id.choice_mute, R.string.mode_mute, R.string.mode_mute_desc);
         choiceOff = row(R.id.choice_off, R.string.mode_off, R.string.mode_off_desc);
+        optPreMute = row(R.id.opt_pre_mute, R.string.opt_pre_mute, R.string.opt_pre_mute_desc);
         optDns = row(R.id.opt_dns, R.string.opt_dns, R.string.opt_dns_desc);
+        View optInspector = row(R.id.opt_inspector, R.string.opt_inspector, R.string.opt_inspector_desc);
+        optPodcastMute = row(R.id.opt_podcast_mute, R.string.opt_podcast_mute, R.string.opt_podcast_mute_desc);
+        optAutoAudio = row(R.id.opt_auto_audio, R.string.opt_auto_audio, R.string.opt_auto_audio_desc);
+        optOem = row(R.id.opt_oem, R.string.opt_oem, R.string.opt_oem);
         optSleep = row(R.id.opt_sleep, R.string.opt_sleep, R.string.sleep_desc_off);
         optCar = row(R.id.opt_car, R.string.opt_car, R.string.car_skip);
         View optRules = row(R.id.opt_rules, R.string.opt_rules, R.string.opt_rules_desc);
@@ -107,6 +114,12 @@ public class MainActivity extends Activity {
         choiceMute.setOnClickListener(v -> setMode(Prefs.MODE_MUTE));
         choiceOff.setOnClickListener(v -> setMode(Prefs.MODE_OFF));
 
+        optPreMute.setOnClickListener(v -> {
+            boolean next = !prefs.preStopMute();
+            prefs.preStopMute(next);
+            if (!next) Hush.unmutePreStop(this);
+            refresh();
+        });
         optDns.setOnClickListener(v -> {
             boolean on = !prefs.dns();
             prefs.dns(on);
@@ -116,6 +129,11 @@ public class MainActivity extends Activity {
             refresh();
             ui.postDelayed(this::refresh, 400);
         });
+        telemetryTrace.setOnClickListener(v -> startActivity(new Intent(this, DnsInspectorActivity.class)));
+        optInspector.setOnClickListener(v -> startActivity(new Intent(this, DnsInspectorActivity.class)));
+        optPodcastMute.setOnClickListener(v -> { prefs.podcastMuteOnly(!prefs.podcastMuteOnly()); refresh(); });
+        optAutoAudio.setOnClickListener(v -> { prefs.autoArmAudio(!prefs.autoArmAudio()); refresh(); });
+        optOem.setOnClickListener(v -> showOemChecklistDialog());
         optSleep.setOnClickListener(v -> chooseSleep());
         optCar.setOnClickListener(v -> chooseCar());
         optRules.setOnClickListener(v -> startActivity(new Intent(this, RulesActivity.class)));
@@ -124,12 +142,8 @@ public class MainActivity extends Activity {
             toast(Skipper.start(this, true) ? R.string.test_started : R.string.test_busy);
             return true;
         });
-        optTest.setOnClickListener(v -> {
-            if (!Shell.ready()) { toast(R.string.test_needs_shizuku); openSkipSetup(); return; }
-            // Without a Spotify session there is nothing to restart: the test would do nothing.
-            if (!AdWatcher.hasSpotify()) { toast(R.string.test_needs_spotify); return; }
-            toast(Skipper.start(this, true) ? R.string.test_started : R.string.test_busy);
-        });
+        findViewById(R.id.btn_quick_test).setOnClickListener(v -> runSelfTest());
+        optTest.setOnClickListener(v -> runSelfTest());
         optAuto = row(R.id.opt_auto, R.string.opt_auto, R.string.opt_auto_desc);
         optAuto.setOnClickListener(v -> toggleAutoRestart());
         optUpdate = row(R.id.opt_update, R.string.opt_update, R.string.opt_update);
@@ -140,10 +154,15 @@ public class MainActivity extends Activity {
             Updater.schedule(this);
             refresh();
         });
+        if (!"io.coldmew.hush".equals(BuildConfig.APPLICATION_ID)) {
+            optUpdate.setVisibility(View.GONE);
+            optUpdateCheck.setVisibility(View.GONE);
+            findViewById(R.id.div_update_1).setVisibility(View.GONE);
+            findViewById(R.id.div_update_2).setVisibility(View.GONE);
+        }
         View optDiag = row(R.id.opt_diag, R.string.opt_diag, R.string.opt_diag_desc);
-        optDiag.findViewById(R.id.chevron).setVisibility(View.GONE);
         optDiag.setOnClickListener(v -> copyDiagnostics());
-        findViewById(R.id.stats_reset).setOnClickListener(v -> { prefs.resetStats(); Hush.refreshNotification(this); refresh(); });
+        findViewById(R.id.stats_reset).setOnClickListener(v -> { prefs.resetStats(); SkipMetrics.clear(this); Hush.refreshNotification(this); refresh(); });
         findViewById(R.id.events_clear).setOnClickListener(v -> Events.clear(this));
 
         if (getIntent().getBooleanExtra(Updater.EXTRA_UPDATE, false)) startUpdate();   // "Update" in the notification
@@ -193,6 +212,11 @@ public class MainActivity extends Activity {
         // (off the main thread).
         if (Shell.ready()) new Thread(() -> {
             SpotifyBackground.ensureAllowed(this);
+            if (HushHelper.ready()) {
+                SkipMetrics.setPermissionMonitoringBlocked(this,
+                        OemGuard.isPermissionMonitoringBlocked(
+                                Shell.run(io.coldmew.hush.helper.Commands.CHECK_APPOPS_PERM)));
+            }
             // The permission to switch Wireless debugging may have been refused when the helper
             // connected (Xiaomi: until USB debugging (Security settings) is on): ask again.
             if (HushHelper.ready() && Build.VERSION.SDK_INT >= 33 && !HelperControl.canToggleDebugging(this))
@@ -360,29 +384,120 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    // Anonymous: maker, model family, Android version, Hush version and state. Nothing personal.
+    private void runSelfTest() {
+        boolean listener = Hush.listenerEnabled(this) && AdWatcher.connected();
+        boolean helper = Shell.ready();
+        boolean hasSpotify = AdWatcher.hasSpotify();
+        if (helper && hasSpotify && !Skipper.busy()) {
+            final long startedAt = System.currentTimeMillis();
+            if (!Skipper.start(this, true)) { toast(R.string.test_busy); return; }
+            final AlertDialog progress = new AlertDialog.Builder(this)
+                    .setTitle(R.string.selftest_title)
+                    .setMessage(R.string.selftest_running)
+                    .setCancelable(true)
+                    .show();
+            Runnable poll = new Runnable() {
+                @Override public void run() {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (Skipper.busy() && System.currentTimeMillis() - startedAt < 25_000L) {
+                        ui.postDelayed(this, 150);
+                        return;
+                    }
+                    if (progress.isShowing()) progress.dismiss();
+                    List<SkipMetrics.Sample> list = SkipMetrics.samples(MainActivity.this);
+                    SkipMetrics.Sample latest = list.isEmpty() ? null : list.get(0);
+                    android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+                    boolean muted = am != null && am.isStreamMute(android.media.AudioManager.STREAM_MUSIC);
+                    String body = (latest == null ? "Result: completed" : "Outcome: " + latest.outcome
+                            + "\nTimings: " + latest.formatBreakdown()
+                            + "\nSource: " + latest.sourceKind)
+                            + "\nWatcher: " + (AdWatcher.connected() ? "Active" : "Disconnected")
+                            + "\nHelper: " + (HushHelper.ready() ? "hush-helper ready" : Shell.shizukuReady() ? "Shizuku ready" : "Not running")
+                            + "\nDNS filter: " + (DnsVpnService.running ? "Running" : "Off")
+                            + "\nSTREAM_MUSIC muted: " + muted;
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle(R.string.selftest_title)
+                            .setMessage(body)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show();
+                    refresh();
+                }
+            };
+            ui.postDelayed(poll, 200);
+            return;
+        }
+        String summary = "Watcher: " + (listener ? "Connected" : Hush.listenerEnabled(this) ? "Reconnecting" : "No access")
+                + "\nHelper: " + (helper ? (HushHelper.ready() ? "Hush helper ready" : "Shizuku ready") : "Not running")
+                + "\nDNS filter: " + (!prefs.dns() ? "Disabled" : DnsVpnService.running ? "Running" : "Stopped")
+                + "\nSpotify session: " + (hasSpotify ? "Active" : "None (open Spotify and start any song to time a restart)")
+                + "\nOEM: " + OemGuard.vendorLabel(OemGuard.currentVendor());
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.selftest_title)
+                .setMessage(summary)
+                .setPositiveButton(android.R.string.ok, null)
+                .setNeutralButton(helper ? R.string.setup_spotify : R.string.setup_skip, (d, w) -> {
+                    if (!helper) openSkipSetup();
+                    else {
+                        Intent sp = getPackageManager().getLaunchIntentForPackage(Hush.SPOTIFY);
+                        if (sp != null) open(sp);
+                    }
+                })
+                .show();
+    }
+
+    private void showOemChecklistDialog() {
+        boolean permBlocked = SkipMetrics.permissionMonitoringBlocked(this);
+        boolean bgRestricted = SpotifyBackground.restricted();
+        Intent devOptions = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.oem_dialog_title)
+                .setMessage(OemGuard.checklist(this, permBlocked, bgRestricted))
+                .setPositiveButton(R.string.oem_btn_battery, (d, w) -> open(OemGuard.intentBatteryOptimization(this)))
+                .setNeutralButton(R.string.oem_btn_spotify, (d, w) -> open(OemGuard.intentAppDetails(this, Hush.SPOTIFY)))
+                .setNegativeButton(permBlocked ? R.string.oem_btn_dev : android.R.string.ok,
+                        permBlocked ? (d, w) -> open(devOptions) : null)
+                .show();
+    }
+
+    // Anonymous telemetry export: phone model, OEM status, pipeline state, skip latency, top DNS blocks.
     private void copyDiagnostics() {
-        String v = "";
-        try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException ignored) {}
         String spotify = "not installed";
         try { spotify = getPackageManager().getPackageInfo(Hush.SPOTIFY, 0).versionName; } catch (PackageManager.NameNotFoundException ignored) {}
-        StringBuilder fails = new StringBuilder();
-        java.text.SimpleDateFormat time = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.US);
-        int n = 0;
-        for (Events.Event e : Events.recent(this)) {   // newest first; problems only, without app names
-            if (!Events.FAIL.equals(e.kind) || n++ == 5) continue;
-            fails.append("\n  ").append(time.format(new java.util.Date(e.time))).append(' ')
-                    .append(e.msg.replaceAll("\\(in (?!Spotify\\))[^)]*\\)", "(in another app)"));
-        }
-        String report = "Hush " + v + "\nphone: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
-                + " (API " + Build.VERSION.SDK_INT + ")\nSpotify: " + spotify + "\nmode: " + prefs.mode() + ", on: " + prefs.enabled()
-                + "\nnetwork: " + (HelperControl.onWifi(this) ? "Wi-Fi" : "no Wi-Fi") + ", Android Auto: " + (Car.connected(this) ? "yes" : "no")
-                + "\n" + HelperControl.diagnostics(this) + Xiaomi.diagnostics(this)
-                + "\nad watcher: " + (AdWatcher.connected() ? "connected" : Hush.listenerEnabled(this) ? "allowed, not connected" : "no access")
-                + "\nrecent problems:" + (fails.length() == 0 ? " none" : fails);
-        android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("Hush diagnostics", report));
-        if (Build.VERSION.SDK_INT < 33) toast(R.string.diag_copied);   // Android 13+ shows its own confirmation
+        String helperAndOem = "Spotify: " + spotify + "\n"
+                + "network: " + (HelperControl.onWifi(this) ? "Wi-Fi" : "no Wi-Fi")
+                + ", Android Auto: " + (Car.connected(this) ? "yes" : "no") + "\n"
+                + HelperControl.diagnostics(this) + Xiaomi.diagnostics(this);
+        String report = SkipMetrics.buildDiagnosticsText(this, helperAndOem, AdWatcher.diagnostics(),
+                (int) prefs.get(Prefs.SKIPPED), (int) prefs.get(Prefs.MUTED),
+                (int) prefs.get(Prefs.DNS_HITS), Events.recent(this));
+        String json = SkipMetrics.buildDiagnosticsJson(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                BuildConfig.APPLICATION_ID, OemGuard.vendorLabel(OemGuard.currentVendor()),
+                OemGuard.batteryUnrestricted(this), SkipMetrics.permissionMonitoringBlocked(this),
+                prefs.enabled(), prefs.mode(), prefs.dns(), prefs.preStopMute(),
+                (int) prefs.get(Prefs.SKIPPED), (int) prefs.get(Prefs.MUTED),
+                (int) prefs.get(Prefs.DNS_HITS), SkipMetrics.lastUpstreamRttMs(this),
+                SkipMetrics.samples(this), SkipMetrics.topDnsHosts(this));
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.diag_dialog_title)
+                .setMessage(report)
+                .setPositiveButton(R.string.diag_copy, (d, w) -> {
+                    android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Hush Next diagnostics", report));
+                    if (Build.VERSION.SDK_INT < 33) toast(R.string.diag_copied);
+                })
+                .setNegativeButton(R.string.diag_copy_json, (d, w) -> {
+                    android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Hush Next JSON diagnostics", json));
+                    toast(R.string.diag_json_copied);
+                })
+                .setNeutralButton(R.string.diag_share, (d, w) -> {
+                    Intent send = new Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "Hush Next diagnostics")
+                            .putExtra(Intent.EXTRA_TEXT, report);
+                    open(Intent.createChooser(send, getString(R.string.diag_share)));
+                })
+                .show();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -454,14 +569,28 @@ public class MainActivity extends Activity {
                     offMode ? R.color.neutral : skipMode && !shizuku ? R.color.warn : R.color.good);
             value(R.id.st_dns, !prefs.dns() ? R.string.v_off : dnsRunning ? R.string.v_running : R.string.v_stopped,
                     !prefs.dns() ? R.color.neutral : dnsRunning ? R.color.good : R.color.warn);
+            value(R.id.st_audio, offMode ? R.string.v_off : (skipMode && prefs.preStopMute()) ? R.string.v_shielded : R.string.v_off,
+                    offMode ? R.color.neutral : (skipMode && prefs.preStopMute()) ? R.color.good : R.color.neutral);
         }
 
         // Ad handling and settings
         choose(choiceSkip, skipMode);
         choose(choiceMute, muteMode);
         choose(choiceOff, offMode);
+        ((Switch) optPreMute.findViewById(R.id.toggle)).setChecked(prefs.preStopMute());
+        if (Build.VERSION.SDK_INT >= 30) optPreMute.setStateDescription(getString(prefs.preStopMute() ? R.string.state_on : R.string.state_off));
         ((Switch) optDns.findViewById(R.id.toggle)).setChecked(prefs.dns());
         if (Build.VERSION.SDK_INT >= 30) optDns.setStateDescription(getString(prefs.dns() ? R.string.state_on : R.string.state_off));
+        ((Switch) optPodcastMute.findViewById(R.id.toggle)).setChecked(prefs.podcastMuteOnly());
+        if (Build.VERSION.SDK_INT >= 30) optPodcastMute.setStateDescription(getString(prefs.podcastMuteOnly() ? R.string.state_on : R.string.state_off));
+        ((Switch) optAutoAudio.findViewById(R.id.toggle)).setChecked(prefs.autoArmAudio());
+        if (Build.VERSION.SDK_INT >= 30) optAutoAudio.setStateDescription(getString(prefs.autoArmAudio() ? R.string.state_on : R.string.state_off));
+        boolean oemOk = OemGuard.batteryUnrestricted(this)
+                && !SpotifyBackground.restricted()
+                && !(OemGuard.currentVendor() == OemGuard.Vendor.COLOROS && SkipMetrics.permissionMonitoringBlocked(this));
+        ((TextView) optOem.findViewById(R.id.summary)).setText(
+                getString(oemOk ? R.string.opt_oem_desc_ok : R.string.opt_oem_desc_warn,
+                        OemGuard.vendorLabel(OemGuard.currentVendor())));
 
         ((TextView) optSleep.findViewById(R.id.summary)).setText(SleepTimer.describe(this));
         ((TextView) optCar.findViewById(R.id.summary)).setText(carDesc());
@@ -481,6 +610,22 @@ public class MainActivity extends Activity {
                 : String.format(Locale.getDefault(), "%.1f s", prefs.get(Prefs.RESUME_MS) / 1000.0 / skipped), R.string.stat_resume);
         stat(R.id.cell_muted, statMuted, String.valueOf(prefs.get(Prefs.MUTED)), R.string.stat_muted);
         stat(R.id.cell_dns, statDns, String.valueOf(prefs.get(Prefs.DNS_HITS)), R.string.stat_dns);
+        List<SkipMetrics.Sample> samples = SkipMetrics.samples(this);
+        long rtt = SkipMetrics.lastUpstreamRttMs(this);
+        String topHosts = SkipMetrics.formatTopHosts(SkipMetrics.topDnsHosts(this), 2);
+        if (samples.isEmpty() && rtt < 0 && "none yet".equals(topHosts)) {
+            telemetryTrace.setText(R.string.telemetry_empty);
+        } else {
+            StringBuilder tr = new StringBuilder();
+            if (!samples.isEmpty()) tr.append("Last: ").append(samples.get(0).formatBreakdown());
+            if (rtt >= 0 || !"none yet".equals(topHosts)) {
+                if (tr.length() > 0) tr.append('\n');
+                tr.append("DNS");
+                if (rtt >= 0) tr.append(" RTT ").append(rtt).append(" ms");
+                if (!"none yet".equals(topHosts)) tr.append(" · Top: ").append(topHosts);
+            }
+            telemetryTrace.setText(tr.toString());
+        }
 
         renderSetup(listener, shizuku);
         renderEvents();
@@ -590,6 +735,9 @@ public class MainActivity extends Activity {
             setupRow(R.string.setup_usb_debugging, R.string.setup_usb_debugging_desc, R.string.action_open, v -> open(devOptions));
         if (xiaomiLimited)
             setupRow(R.string.setup_xiaomi_security, R.string.setup_xiaomi_security_desc, R.string.action_open, v -> open(devOptions));
+        if (OemGuard.currentVendor() == OemGuard.Vendor.COLOROS && HushHelper.ready() && !prefs.root()
+                && Prefs.MODE_RESTART.equals(prefs.mode()) && SkipMetrics.permissionMonitoringBlocked(this))
+            setupRow(R.string.setup_coloros_perm, R.string.setup_coloros_perm_desc, R.string.action_open, v -> open(devOptions));
         setupSection.setVisibility(setupList.getChildCount() > 0 ? View.VISIBLE : View.GONE);
     }
 

@@ -61,7 +61,10 @@ final class Updater {
     static void schedule(Context c) {
         JobScheduler js = c.getSystemService(JobScheduler.class);
         if (js == null) return;
-        if (!new Prefs(c).updateCheck()) { js.cancel(JOB_ID); return; }
+        if (!"io.coldmew.hush".equals(BuildConfig.APPLICATION_ID) || !new Prefs(c).updateCheck()) {
+            js.cancel(JOB_ID);
+            return;
+        }
         if (js.getPendingJob(JOB_ID) != null) return;
         js.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(c, Job.class))
                 .setPeriodic(24 * 60 * 60 * 1000L)

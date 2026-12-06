@@ -21,7 +21,9 @@ final class Hush {
     static final String SPOTIFY = "com.spotify.music";
     static final String CH_STATUS = "status", CH_ALERT = "alert", CH_PAIR = "pair";
     static final int NOTIF_STATUS = 1, NOTIF_ALERT = 2, NOTIF_SHIZUKU = 3, NOTIF_HELPER = 4;
-    static final String ACTION_OFF = "io.coldmew.hush.TURN_OFF", ACTION_RESUME = "io.coldmew.hush.RESUME";
+    static final String ACTION_OFF = "io.coldmew.hush.TURN_OFF",
+            ACTION_RESUME = "io.coldmew.hush.RESUME",
+            ACTION_MANUAL_SKIP = "io.coldmew.hush.MANUAL_SKIP";
 
     private Hush() {}
 
@@ -39,9 +41,11 @@ final class Hush {
             Events.add(c, Events.INFO, "Hush turned off");
             stopVpn(c);
             BackgroundAudio.resetWhenIdle();
-            unmuteIfNeeded(c);
+            unmutePreStop(c);
+        unmuteIfNeeded(c);
         }
         refreshNotification(c);
+        HushTileService.requestSync(c);
         AdWatcher.recheck();
     }
 
@@ -66,6 +70,27 @@ final class Hush {
     // Mutes an ad. Android Auto plays Spotify's audio itself, so the phone's music volume does not
     // reach the car: there Spotify is muted directly (needs the helper or Shizuku). Elsewhere the
     // music volume is muted, which works without any setup.
+    static void muteBeforeSkip(Context c) {
+        Prefs p = new Prefs(c);
+        if (!p.preStopMute()) return;
+        AudioManager am = c.getSystemService(AudioManager.class);
+        if (am == null) return;
+        if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            p.preStopMuted(true);
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+        }
+    }
+
+    static void unmutePreStop(Context c) {
+        Prefs p = new Prefs(c);
+        if (!p.preStopMuted()) return;
+        p.preStopMuted(false);
+        AudioManager am = c.getSystemService(AudioManager.class);
+        if (am != null && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+        }
+    }
+
     static void muteAd(Context c) {
         Prefs p = new Prefs(c);
         // Spotify plays on a speaker, TV or computer: the phone's volume does not reach it, but the
@@ -77,7 +102,7 @@ final class Hush {
             remote.setVolumeTo(0, 0);
             return;
         }
-        if (Shell.ready() && Car.connected(c)) {
+        if (Shell.ready() && (Car.connected(c) || !SkipMetrics.permissionMonitoringBlocked(c))) {
             p.mutedSpotify(true);
             SPOTIFY_AUDIO.execute(() -> Shell.run(io.coldmew.hush.helper.Commands.MUTE_SPOTIFY));
         } else {
@@ -94,6 +119,7 @@ final class Hush {
     }
 
     static void unmuteIfNeeded(Context c) {
+        unmutePreStop(c);
         Prefs p = new Prefs(c);
         restoreCastVolume(c);
         if (p.mutedSpotify() && Shell.ready()) {   // without a backend it stays marked and is undone later
@@ -164,7 +190,7 @@ final class Hush {
         Prefs p = new Prefs(c);
         PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent off = PendingIntent.getBroadcast(c, 1, new Intent(c, Receiver.class).setAction(ACTION_OFF), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(c, CH_STATUS)
+        Notification.Builder nb = new Notification.Builder(c, CH_STATUS)
                 .setSmallIcon(R.drawable.ic_stat_hush)
                 .setColor(c.getColor(R.color.accent))
                 .setContentTitle(c.getString(R.string.notif_title))
@@ -174,8 +200,13 @@ final class Hush {
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setShowWhen(false)
-                .addAction(new Notification.Action.Builder(null, c.getString(R.string.notif_stop), off).build())
-                .build();
+                .addAction(new Notification.Action.Builder(null, c.getString(R.string.notif_stop), off).build());
+        if (Shell.ready() && Prefs.MODE_RESTART.equals(p.mode())) {
+            PendingIntent skipNow = PendingIntent.getBroadcast(c, 6,
+                    new Intent(c, Receiver.class).setAction(ACTION_MANUAL_SKIP), PendingIntent.FLAG_IMMUTABLE);
+            nb.addAction(new Notification.Action.Builder(null, c.getString(R.string.notif_skip_now), skipNow).build());
+        }
+        return nb.build();
     }
 
     // The status notification is owned by the VPN service while it runs; otherwise posted here.
@@ -237,7 +268,13 @@ final class Hush {
         @Override public void onReceive(Context c, Intent i) {
             String a = i.getAction();
             if (ACTION_OFF.equals(a)) setEnabled(c, false);
-            else if (Updater.ACTION_LATER.equals(a)) Updater.cancelNotice(c);   // this version is not announced again
+            else if (ACTION_MANUAL_SKIP.equals(a)) {
+                if (Shell.ready()) {
+                    Events.add(c, Events.INFO, "Manual skip requested");
+                    muteBeforeSkip(c);
+                    Skipper.start(c, false);
+                }
+            } else if (Updater.ACTION_LATER.equals(a)) Updater.cancelNotice(c);   // this version is not announced again
             else if (SleepTimer.ACTION_SLEEP.equals(a)) SleepTimer.fireFromAlarm(c);
             else if (ACTION_RESUME.equals(a)) {   // "tap to resume skipping"
                 PendingResult done = goAsync();
@@ -245,7 +282,10 @@ final class Hush {
             } else if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
                 Prefs p = new Prefs(c);
                 if (Intent.ACTION_BOOT_COMPLETED.equals(a)) p.mutedByUs(false);   // reboot clears mute
-                else unmuteIfNeeded(c);   // an update killed us mid-ad: don't leave the phone muted
+                else {
+            unmutePreStop(c);
+            unmuteIfNeeded(c);   // an update killed us mid-ad: don't leave the phone muted
+        }
                 if (p.enabled()) { applyDns(c); refreshNotification(c); }
                 // The helper does not survive a reboot, and an update replaces it.
                 HelperControl.onBoot(c);

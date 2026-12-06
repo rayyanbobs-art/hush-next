@@ -23,7 +23,7 @@ public final class Commands {
             SPOTIFY_HOLDERS = 20, MUTE_SPOTIFY = 21, UNMUTE_SPOTIFY = 22, RESUMED_APP = 23,
             START_ALLOW = 24, SPOTIFY_FGS = 25, SPOTIFY_BG_STATE = 26, SPOTIFY_BG_ALLOW = 27,
             HUSH_USERS = 28, REMOVE_HUSH_COPY = 29, UNMUTE_MUSIC = 30, SPOTIFY_EXIT = 31,
-            MIUI_AUTOSTART = 32, MIUI_AUTOSTART_STATE = 33, SPOTIFY_HERE = 34;
+            MIUI_AUTOSTART = 32, MIUI_AUTOSTART_STATE = 33, SPOTIFY_HERE = 34, CHECK_APPOPS_PERM = 35;
 
     // Printed by `input` when the phone does not let the shell press keys: Xiaomi phones refuse it
     // unless "USB debugging (Security settings)" is on in Developer options.
@@ -33,7 +33,6 @@ public final class Commands {
     static final String MIUI_AUTOSTART_OP = "10008";
 
     private static final Pattern SAFE = Pattern.compile("[A-Za-z0-9_.$/]{1,255}");
-    private static final Pattern PLAYABLE = Pattern.compile("spotify:(playlist|album):[A-Za-z0-9]{1,64}");
     private static final Pattern USER = Pattern.compile("[0-9]{1,5}");
 
     // Android 15+ mutes media apps that play from the background without a foreground service
@@ -117,6 +116,7 @@ public final class Commands {
             // allow keeps a restarted Spotify from its playback service. See SpotifyBackground.
             case SPOTIFY_BG_STATE: return "appops get " + arg(SPOTIFY) + " RUN_ANY_IN_BACKGROUND";
             case SPOTIFY_BG_ALLOW: return "appops set " + arg(SPOTIFY) + " RUN_ANY_IN_BACKGROUND allow";
+            case CHECK_APPOPS_PERM: return "appops set " + arg(SPOTIFY) + " RUN_ANY_IN_BACKGROUND allow 2>&1";
             // Read-only: why Spotify's main process last ended ("reason=5 (APP CRASH(NATIVE))", ...).
             case SPOTIFY_EXIT:
                 return "dumpsys activity exit-info " + arg(SPOTIFY) + " | grep -m1 'process=" + SPOTIFY + " '";
@@ -183,11 +183,10 @@ public final class Commands {
         return "'" + s + "'";
     }
 
-    // A Spotify playlist or album URI as a single-quoted shell word; anything else is rejected.
+    // A Spotify URI as a single-quoted shell word; anything outside MediaUri's allowlist is rejected.
     public static String spotifyUri(String s) {
-        if (s == null || !PLAYABLE.matcher(s).matches()) throw new IllegalArgumentException("unsupported URI");
-        return "'" + s + ":play'";
+        return "'" + io.coldmew.hush.MediaUri.toPlayActionUri(s) + "'";
     }
 
-    public static boolean playable(String s) { return s != null && PLAYABLE.matcher(s).matches(); }
+    public static boolean playable(String s) { return io.coldmew.hush.MediaUri.isPlayable(s); }
 }

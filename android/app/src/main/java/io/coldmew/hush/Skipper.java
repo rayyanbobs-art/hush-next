@@ -66,18 +66,24 @@ final class Skipper {
         new Thread(() -> {
             try { run(c, test); }
             catch (Throwable e) { Events.add(c, Events.FAIL, "Skip error: " + e.getClass().getSimpleName()); }
-            finally { busy.set(false); AdWatcher.recheck(); }
+            finally { Hush.unmutePreStop(c); busy.set(false); AdWatcher.recheck(); }
         }, "hush-skip").start();
         return true;
     }
 
     private static void run(Context c, boolean test) {
         long t0 = SystemClock.elapsedRealtime();
+        long detectedAt = AdWatcher.adDetectedAtMs;
+        AdWatcher.adDetectedAtMs = 0;
+        long detectMs = (!test && detectedAt > 0) ? Math.max(0, t0 - detectedAt) : 0;
+        long sessionAt = 0;
         steps.setLength(0);
         serviceNote = "";
         Prefs prefs = new Prefs(c);
         Hush.unmuteIfNeeded(c);   // in case the mute fallback was active
         String context = AdWatcher.lastContext;   // the playlist/album to come back to
+        String episodeUri = AdWatcher.lastEpisodeUri;
+        long episodePosMs = AdWatcher.lastEpisodePosMs;
 
         boolean screenOn = c.getSystemService(PowerManager.class).isInteractive();
         boolean unlocked = screenOn && !c.getSystemService(KeyguardManager.class).isKeyguardLocked();
@@ -115,6 +121,8 @@ final class Skipper {
         // that with OPENED. Otherwise Spotify was playing in the background and stays there.
         Set<Object> old = tokens(c);
         String out = Shell.run(Commands.STOP_READ_FRONT, spotifyActivity);
+        Hush.unmutePreStop(c);
+        long stopAt = SystemClock.elapsedRealtime();
         boolean spotifyInFront = out.contains(Commands.OPENED);
         String prev = spotifyInFront ? Hush.SPOTIFY : frontPackage(out);
         int prevTask = frontTask(out);
@@ -150,6 +158,7 @@ final class Skipper {
                 Shell.run(Commands.RESTART, spotifyActivity);
             }
             MediaController mc = waitSession(c, old, viaButton ? 3000 : 8000);
+            if (mc != null && sessionAt == 0) sessionAt = SystemClock.elapsedRealtime();
             log(t0, "attempt " + attempt + (viaButton ? " (button)" : "") + " session=" + (mc != null));
             step(t0, (attempt == 1 ? "" : "retry ") + (mc != null ? "session" : "no session") + (viaButton ? " (button)" : ""));
             if (mc == null) { r = Result.NO_SESSION; continue; }
@@ -179,6 +188,7 @@ final class Skipper {
                 // with Android's own 10 s one, so it is renewed now (see checkService).
                 Shell.run(Commands.START_ALLOW);
                 note = car ? "" : fixPlaylist(c, old, context, spotifyInFront, prev, prevTask, t0);
+                if (!test) note += restoreEpisodePosition(c, old, episodeUri, episodePosMs, t0);
                 audio = keepAudible(c, old, t0);
                 if (CLOSED.equals(audio)) {   // Spotify crashed right after starting: start it once more
                     step(t0, "Spotify closed itself");
@@ -202,27 +212,40 @@ final class Skipper {
         // Spotify may have come to the front again after a failed attempt.
         if (!spotifyInFront && !car && Hush.SPOTIFY.equals(frontPackage())) restore(c, prev, prevTask);
 
-        double secs = ((musicAt > 0 ? musicAt : SystemClock.elapsedRealtime()) - t0) / 1000.0;
+        long endAt = musicAt > 0 ? musicAt : SystemClock.elapsedRealtime();
+        long totalMs = Math.max(0, endAt - t0);
+        long stopMs = Math.max(0, stopAt - t0);
+        long sessMs = sessionAt > stopAt ? sessionAt - stopAt : 0;
+        long resMs = (sessionAt > 0 && endAt >= sessionAt) ? (endAt - sessionAt) : Math.max(0, totalMs - stopMs - sessMs);
+        double secs = totalMs / 1000.0;
         String s = String.format(Locale.US, "%.1f s", secs);
         String tail = " (" + where + ")" + note + audioNote(audio) + serviceNote
                 + (secs > 6 || r != Result.OK ? " · steps: " + steps : "");   // where a slow skip lost time
         if (r == Result.OK) {
+            SkipMetrics.recordSkip(c, new SkipMetrics.Sample(System.currentTimeMillis(), detectMs, stopMs, sessMs, resMs,
+                    totalMs, test ? "test_ok" : "skipped", MediaUri.kindOf(context), prefs.preStopMute()));
             if (test) Events.add(c, Events.INFO, "Test restart OK: music back in " + s + tail);
             else {
                 prefs.add(Prefs.SKIPPED, 1);
-                prefs.add(Prefs.RESUME_MS, (long) (secs * 1000));
+                prefs.add(Prefs.RESUME_MS, totalMs);
                 Events.add(c, Events.SKIP, "Ad break skipped, music back in " + s + tail);
             }
         } else {
+            SkipMetrics.recordSkip(c, new SkipMetrics.Sample(System.currentTimeMillis(), detectMs, stopMs, sessMs, resMs,
+                    totalMs, test ? "test_fail" : "failed", MediaUri.kindOf(context), prefs.preStopMute()));
             if (!test) lastFailAt = System.currentTimeMillis();
             String why = r == Result.AD ? "the ad came back after restarting" : r == Result.NO_SESSION
                     ? "Spotify did not start" : r == Result.ERROR ? "Spotify reported an error" : "Spotify did not resume playback";
             if (!test) prefs.add(Prefs.FAILED, 1);
             Events.add(c, Events.FAIL, (test ? "Test restart failed: " : "Skip failed: ") + why + " (" + where + ") · steps: " + steps);
             Intent open = c.getPackageManager().getLaunchIntentForPackage(Hush.SPOTIFY);
-            if (open != null && r != Result.AD)
-                Hush.alert(c, c.getString(R.string.alert_resume_title), c.getString(Hush.isXiaomi()
-                        ? R.string.alert_resume_text_xiaomi : R.string.alert_resume_text), open);
+            if (open != null && r != Result.AD) {
+                int alertRes = Hush.isXiaomi()
+                        ? R.string.alert_resume_text_xiaomi
+                        : (OemGuard.currentVendor() == OemGuard.Vendor.COLOROS
+                            ? R.string.alert_resume_text_coloros : R.string.alert_resume_text);
+                Hush.alert(c, c.getString(R.string.alert_resume_title), c.getString(alertRes), open);
+            }
         }
         Hush.refreshNotification(c);
     }
@@ -261,23 +284,23 @@ final class Skipper {
             if (st == PlaybackState.STATE_PLAYING) {
                 if (AdWatcher.isAd(mc)) return Result.AD;
                 if (playingSince == 0) { playingSince = now; step(t0, "playing"); }
-                else if (now - playingSince >= 600) { playingAt = playingSince; return Result.OK; }
+                else if (now - playingSince >= 350) { playingAt = playingSince; return Result.OK; }
             } else {
                 playingSince = 0;
                 boolean settled = st == PlaybackState.STATE_PAUSED || st == PlaybackState.STATE_STOPPED
                         || st == PlaybackState.STATE_ERROR || st == PlaybackState.STATE_NONE;
                 if (settled && changed && mc != null && st != PlaybackState.STATE_ERROR) step(t0, st == PlaybackState.STATE_PAUSED ? "ready" : "state " + st);
-                if (mc != null && (kicks == 0 || (settled && changed) || (now >= nextKick && (settled || now - start > 4000)))) {
+                if (mc != null && (kicks == 0 || (settled && changed) || (now >= nextKick && (settled || now - start > 3500)))) {
                     log(t0, "kick " + kicks);
                     // The moment Spotify is ready, the press goes through the media-key dispatcher:
                     // the route that works on every phone tried. (Measured on Xiaomi: the rotation
                     // landed on the key event there, which Xiaomi refuses, and music came 2 s later.)
                     kick(mc, settled && changed ? 0 : kicks);
                     kicks++;
-                    nextKick = now + 2000;
+                    nextKick = now + 1800;
                 }
             }
-            sleep(100);
+            sleep(40);
         }
         return Result.NOT_PLAYING;
     }
@@ -357,6 +380,20 @@ final class Skipper {
         return ", Spotify switched playlist";
     }
 
+    private static String restoreEpisodePosition(Context c, Set<Object> old, String epUri, long epPos, long t0) {
+        if (!PodcastPositionGuard.isEpisodeUri(epUri) || epPos < PodcastPositionGuard.MIN_SAVED_POSITION_MS) return "";
+        MediaController mc = latest(c, old);
+        if (mc == null) return "";
+        MediaMetadata m = mc.getMetadata();
+        PlaybackState ps = mc.getPlaybackState();
+        String afterId = m == null ? null : m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+        long afterPos = ps == null ? -1L : ps.getPosition();
+        if (!PodcastPositionGuard.shouldRestorePosition(epUri, epPos, afterId, afterPos)) return "";
+        mc.getTransportControls().seekTo(epPos);
+        step(t0, "episode seek " + PodcastPositionGuard.formatTimestamp(epPos));
+        return ", sought to " + PodcastPositionGuard.formatTimestamp(epPos);
+    }
+
     // Android 15+ mutes an app that plays from the background without a foreground service, through
     // the CONTROL_AUDIO app-op. A restarted Spotify often has no such service yet, so Hush allows
     // the op for Spotify (BackgroundAudio). This watchdog only covers the rare case where the
@@ -397,7 +434,7 @@ final class Skipper {
             // Spotify usually starts its service as it starts playing; a restricted Spotify can keep
             // it for a few seconds before Android takes it away. 6 s covers both.
             long now = SystemClock.elapsedRealtime();
-            if (!serviceChecked && now - start >= 6000) {
+            if (!serviceChecked && now - start >= 3500) {
                 serviceChecked = true;
                 serviceNote = checkService(c, old, t0);
                 if (serviceNote == null) end = start + 25000;   // waiting for a late request
@@ -529,13 +566,37 @@ final class Skipper {
     }
 
     private static MediaController waitSession(Context c, Set<Object> old, long ms) {
+        MediaController immediate = latest(c, old);
+        if (immediate != null) return immediate;
         long end = SystemClock.elapsedRealtime() + ms;
-        while (SystemClock.elapsedRealtime() < end) {
-            MediaController mc = latest(c, old);
-            if (mc != null) return mc;
-            sleep(100);
+        final Object wake = new Object();
+        MediaSessionManager msm = c.getSystemService(MediaSessionManager.class);
+        ComponentName cn = new ComponentName(c, AdWatcher.class);
+        MediaSessionManager.OnActiveSessionsChangedListener listener = list -> {
+            synchronized (wake) { wake.notifyAll(); }
+        };
+        boolean registered = false;
+        if (msm != null) {
+            try {
+                msm.addOnActiveSessionsChangedListener(listener, cn, new android.os.Handler(android.os.Looper.getMainLooper()));
+                registered = true;
+            } catch (SecurityException ignored) {}
         }
-        return null;
+        try {
+            while (SystemClock.elapsedRealtime() < end) {
+                MediaController mc = latest(c, old);
+                if (mc != null) return mc;
+                long left = Math.min(40L, Math.max(1L, end - SystemClock.elapsedRealtime()));
+                synchronized (wake) {
+                    try { wake.wait(left); } catch (InterruptedException ignored) { break; }
+                }
+            }
+            return null;
+        } finally {
+            if (registered && msm != null) {
+                try { msm.removeOnActiveSessionsChangedListener(listener); } catch (Exception ignored) {}
+            }
+        }
     }
 
     // In the top task's entry: its real activity, the component of its intent, or (home) its
